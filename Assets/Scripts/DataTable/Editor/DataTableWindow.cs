@@ -711,10 +711,12 @@ public class DataTableWindow : EditorWindow
             return;
 
         DataTableErrors errors = new DataTableErrors();
-        bool succeeded = DataTableBuilder.GenerateCode(_config, errors, out int count);
-        ShowResult(succeeded,
-            succeeded ? string.Format("코드 생성 완료. ({0}개 테이블) 컴파일 후 사용할 수 있습니다.", count) : string.Format("코드 생성 실패. 오류 {0}개. 파일은 쓰지 않았습니다.", errors.Count),
-            errors);
+        List<string> notices = new List<string>();
+        bool succeeded = DataTableBuilder.GenerateCode(_config, errors, out int tableCount, out int genEnumCount, notices);
+        if (succeeded)
+            ShowResult(true, string.Format("코드 생성 완료. (테이블 {0}개, GenEnum {1}개) 컴파일 후 사용할 수 있습니다.", tableCount, genEnumCount), notices);
+        else
+            ShowResult(false, string.Format("코드 생성 실패. 오류 {0}개. 파일은 쓰지 않았습니다.", errors.Count), errors);
     }
 
     private void RunGenerateData()
@@ -723,11 +725,14 @@ public class DataTableWindow : EditorWindow
             return;
 
         DataTableErrors errors = new DataTableErrors();
-        bool succeeded = DataTableBuilder.GenerateData(_config, errors, out int count);
-        ShowResult(succeeded,
-            succeeded ? string.Format("데이터 생성 완료. ({0}개 테이블)", count) : string.Format("데이터 생성 실패. 오류 {0}개. 파일은 쓰지 않았습니다.", errors.Count),
-            errors);
+        List<string> notices = new List<string>();
+        bool succeeded = DataTableBuilder.GenerateData(_config, errors, out int count, notices);
+        if (succeeded)
+            ShowResult(true, string.Format("데이터 생성 완료. ({0}개 테이블)", count), notices);
+        else
+            ShowResult(false, string.Format("데이터 생성 실패. 오류 {0}개. 파일은 쓰지 않았습니다.", errors.Count), errors);
     }
+
 
     /// <summary>
     /// 설정에서 삭제한 테이블의 생성 파일(코드, Binary)을 확인 후 지운다.
@@ -747,7 +752,7 @@ public class DataTableWindow : EditorWindow
 
         const int MaxListCount = 20;
         StringBuilder message = new StringBuilder();
-        message.Append("설정에 없는 테이블의 생성 파일을 지웁니다.\n이 테이블을 참조하는 코드가 있으면 컴파일 에러가 납니다.\n\n");
+        message.Append("설정에 없는 테이블, " + DataTableBuilder.TargetName + " 필드가 없거나 GenEnum만 있는 테이블, 쓰지 않는 GenEnum의 생성 파일을 지웁니다.\n이 테이블을 참조하는 코드가 있으면 컴파일 에러가 납니다.\n\n");
         for (int i = 0; i < staleFiles.Count && i < MaxListCount; i++)
             message.Append(staleFiles[i]).Append('\n');
         if (staleFiles.Count > MaxListCount)
@@ -756,7 +761,7 @@ public class DataTableWindow : EditorWindow
         if (!EditorUtility.DisplayDialog(CleanupTitle, message.ToString(), "삭제", "취소"))
             return;
 
-        List<string> deletedFiles = DataTableBuilder.Cleanup(_config);
+        List<string> deletedFiles = DataTableBuilder.Cleanup(_config, staleFiles);
         ShowResult(true, string.Format("미사용 코드, 데이터 삭제 완료. 파일 {0}개를 지웠습니다.", deletedFiles.Count), deletedFiles);
     }
 

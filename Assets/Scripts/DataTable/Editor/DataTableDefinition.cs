@@ -257,7 +257,102 @@ public sealed class DataTableDefinition
         if (errors.Count != errorCount || fields == null)
             return null;
 
+        // GenEnum 항목은 코드 생성(enum 파일)과 데이터 생성(번호) 모두에 필요하므로 여기서 모은다.
+        CollectGenEnumMembers(label, fields, sheets, errors);
+        if (errors.Count != errorCount)
+            return null;
+
         return new DataTableDefinition(tableName, label, fields, sheets);
+    }
+
+    /// <summary>
+    /// GenEnum 필드의 데이터 값을 모아 항목 목록을 정한다. (모든 Sheet, 데이터에 처음 나온 순서, 중복 제거, None 제외)
+    /// 배열 GenEnum은 원소를 모은다. (원소는 "..."로 감쌀 수 있다) 해석할 수 없는 셀은 건너뛴다. (데이터 해석 단계에서 오류로 나온다)
+    /// 단일 값은 일반 enum처럼 셀 값을 그대로(앞뒤 공백만 제거) 쓴다. (데이터 해석과 같은 규칙)
+    /// 항목 이름이 C# 식별자가 아니거나 enum 이름과 같으면 오류. (같은 이름은 한 번만 알린다)
+    /// </summary>
+    private static void CollectGenEnumMembers(string label, List<DataTableField> fields, List<SheetSource> sheets, DataTableErrors errors)
+    {
+        for (int i = 0; i < fields.Count; i++)
+        {
+            DataTableFieldType type = fields[i].Type;
+            if (!type.IsGenEnumDefinition)
+                continue;
+
+            List<string> members = new List<string>();
+            HashSet<string> added = new HashSet<string>();
+            DataTableFieldType stringType = DataTableFieldType.CreateStringType(type.Rank);
+
+            foreach (SheetSource sheet in sheets)
+            {
+                int column = sheet.Columns[i];
+                for (int rowIndex = HeaderRowCount; rowIndex < sheet.Rows.Count; rowIndex++)
+                {
+                    List<string> row = sheet.Rows[rowIndex];
+                    if (IsEmptyRow(row, sheet.Columns))
+                        continue;
+
+                    string text = GetCell(row, column);
+                    List<string> names = new List<string>();
+                    if (type.Rank == 0)
+                    {
+                        names.Add(text);
+                    }
+                    else
+                    {
+                        if (!DataTableValueParser.TryParse(stringType, text, out object value, out string _))
+                            continue;
+
+                        CollectStrings(value, names);
+                    }
+
+                    foreach (string rawName in names)
+                    {
+                        string name = rawName.Trim();
+                        if (name.Length == 0 || name == DataTableFieldType.GenEnumNoneName || added.Contains(name))
+                            continue;
+
+                        added.Add(name);
+
+                        if (!IsValidIdentifier(name))
+                        {
+                            errors.Add(label, sheet.GetLocation(rowIndex, column),
+                                string.Format("GenEnum<{0}> 항목 이름({1})은 C# 식별자로 쓸 수 있어야 합니다. (영문자/_로 시작, 영문자/숫자/_만, 키워드 제외)", type.GenEnumName, name));
+                            continue;
+                        }
+
+                        if (name == type.GenEnumName)
+                        {
+                            errors.Add(label, sheet.GetLocation(rowIndex, column),
+                                string.Format("GenEnum<{0}> 항목 이름({1})은 enum 이름과 같을 수 없습니다.", type.GenEnumName, name));
+                            continue;
+                        }
+
+                        members.Add(name);
+                    }
+                }
+            }
+
+            type.SetGenEnumMembers(members);
+        }
+    }
+
+    /// <summary>
+    /// 해석한 값(string 또는 중첩 object[])에서 문자열을 모두 모은다.
+    /// </summary>
+    private static void CollectStrings(object value, List<string> result)
+    {
+        if (value is string text)
+        {
+            result.Add(text);
+            return;
+        }
+
+        if (value is object[] array)
+        {
+            foreach (object element in array)
+                CollectStrings(element, result);
+        }
     }
 
     /// <summary>
@@ -269,6 +364,53 @@ public sealed class DataTableDefinition
         foreach (DataTableField field in _fields)
         {
             if (field.IsIncluded(target))
+                result.Add(field);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// target용 필드가 하나라도 있는지. 없으면 그 대상으로는 코드와 데이터를 만들지 않는다.
+    /// </summary>
+    public bool HasFields(DataTableTarget target)
+    {
+        foreach (DataTableField field in _fields)
+        {
+            if (field.IsIncluded(target))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// target용 필드가 모두 GenEnum인지. 이 경우 enum 파일만 만들고 테이블 class, Manager 부분, 데이터는 만들지 않는다.
+    /// </summary>
+    public bool IsGenEnumOnly(DataTableTarget target)
+    {
+        List<DataTableField> fields = GetFields(target);
+        if (fields.Count == 0)
+            return false;
+
+        foreach (DataTableField field in fields)
+        {
+            if (!field.Type.IsGenEnumDefinition)
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// target용 GenEnum 정의 필드. (enum 파일을 만들 대상. 다른 테이블의 GenEnum을 쓰는 참조 필드는 제외)
+    /// </summary>
+    public List<DataTableField> GetGenEnumFields(DataTableTarget target)
+    {
+        List<DataTableField> result = new List<DataTableField>();
+        foreach (DataTableField field in GetFields(target))
+        {
+            if (field.Type.IsGenEnumDefinition)
                 result.Add(field);
         }
 
@@ -299,7 +441,7 @@ public sealed class DataTableDefinition
         {
             if (field.IsKey)
                 builder.Append('*');
-            builder.Append(field.Name).Append(':').Append(field.Type.Signature).Append(';');
+            builder.Append(field.Name).Append(':').Append(field.Type.HashSignature).Append(';');
         }
 
         uint hash = 2166136261;
@@ -397,6 +539,24 @@ public sealed class DataTableDefinition
         string keyName = null;
         List<int> columns = new List<int>();
 
+        // 같은 Sheet의 GenEnum 정의를 먼저 해석한다. (같은 테이블 안에서 자기 GenEnum을 일반 enum으로 참조할 수 있도록)
+        // 정의 필드는 여기서 만든 자료형을 그대로 써서, 참조가 같은 항목 목록 객체를 공유하게 한다.
+        DataTableFieldType[] genEnumDefinitions = new DataTableFieldType[columnCount];
+        Dictionary<string, DataTableFieldType> localGenEnums = new Dictionary<string, DataTableFieldType>();
+        for (int column = 0; column < columnCount; column++)
+        {
+            if (nameRow[column].Trim().StartsWith("#", StringComparison.Ordinal))
+                continue;
+
+            if (DataTableFieldType.TryParse(GetCell(rows[TypeRow], column), out DataTableFieldType genEnumType, out string _)
+                && genEnumType.IsGenEnumDefinition)
+            {
+                genEnumDefinitions[column] = genEnumType;
+                if (!localGenEnums.ContainsKey(genEnumType.GenEnumName))
+                    localGenEnums.Add(genEnumType.GenEnumName, genEnumType);
+            }
+        }
+
         for (int column = 0; column < columnCount; column++)
         {
             string rawName = nameRow[column].Trim();
@@ -425,7 +585,9 @@ public sealed class DataTableDefinition
             }
 
             string typeText = GetCell(rows[TypeRow], column);
-            if (!DataTableFieldType.TryParse(typeText, out DataTableFieldType type, out string typeError))
+            DataTableFieldType type = genEnumDefinitions[column];
+            string typeError = null;
+            if (type == null && !DataTableFieldType.TryParse(typeText, out type, out typeError, localGenEnums))
             {
                 errors.Add(label, sheet.GetLocation(TypeRow, column), string.Format("{0} : {1}", name, typeError));
                 valid = false;

@@ -81,6 +81,7 @@ public static class DataTableBinaryWriter
                 writer.Write((string)value);
                 break;
             case DataTableBaseType.Enum:
+            case DataTableBaseType.GenEnum:
                 writer.Write(Convert.ToInt64(value));
                 break;
             default:

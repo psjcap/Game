@@ -9,6 +9,7 @@ using System.Text;
 ///   string이 아닌 자료형(배열 포함)은 공백만 있는 셀도 빈 셀로 본다. (string은 공백도 값이다)
 /// - bool : true / false (대소문자 구분 없음)
 /// - enum : 값의 이름 (대소문자 구분)
+/// - GenEnum : 항목 이름 (대소문자 구분). 값은 번호(long). None은 0
 /// - string : "..."로 감쌀 수 있다. 감싼 경우 따옴표를 제거하고 ""는 "로 바꾼다.
 /// - 배열 : [1,2,3], [[1,2],[3]] 형태. 원소 앞뒤 공백은 제거한다. string 원소는 "..."로 감싸면 , [ ] 도 넣을 수 있다.
 /// 결과 값은 byte, short, int, long, float, double, bool, string, enum 값이며 배열은 object[]이다.
@@ -66,6 +67,7 @@ public static class DataTableValueParser
             case DataTableBaseType.Bool: return false;
             case DataTableBaseType.String: return string.Empty;
             case DataTableBaseType.Enum: return Enum.ToObject(type.EnumType, 0);
+            case DataTableBaseType.GenEnum: return 0L;
             default: throw new ArgumentOutOfRangeException();
         }
     }
@@ -281,6 +283,16 @@ public static class DataTableValueParser
                 }
 
                 error = string.Format("{0}에 정의되지 않은 이름입니다. ({1})", type.EnumType.Name, trimmed);
+                return false;
+
+            case DataTableBaseType.GenEnum:
+                if (type.TryGetGenEnumValue(trimmed, out long genEnumValue))
+                {
+                    value = genEnumValue;
+                    return true;
+                }
+
+                error = string.Format("GenEnum<{0}>에 없는 항목입니다. ({1})", type.GenEnumName, trimmed);
                 return false;
 
             default:

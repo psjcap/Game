@@ -48,6 +48,7 @@ public static class DataTableBuilder
     public static bool Validate(DataTableConfig config, DataTableErrors errors)
     {
         ValidateTableNames(config, errors);
+        ValidateGenEnumNames(config, LoadAllTables(config), errors);
 
         try
         {
@@ -69,13 +70,19 @@ public static class DataTableBuilder
     }
 
     /// <summary>
-    /// 코드 생성이 켜진 테이블의 코드와 DataTableManager를 만든다.
+    /// 코드 생성이 켜진 테이블의 코드, 모든 GenEnum enum, DataTableManager를 만든다.
+    /// GenEnum enum은 코드 생성 토글과 관계없이 모두 최신 데이터로 다시 만든다. (참조하는 테이블은 최신 항목 목록으로 코드와 데이터를 만들기 때문)
     /// 설정에 없는 테이블의 이전 생성 파일은 지우지 않는다. (참조하는 코드가 깨지지 않도록. 정리는 Cleanup)
+    /// 대상(Target)용 필드가 없는 테이블은 건너뛴다. 대상용 필드가 모두 GenEnum인 테이블은 enum 파일만 만든다.
+    /// 건너뛰거나 enum만 만든 테이블은 notices에 안내 메시지를 넣는다.
     /// </summary>
-    public static bool GenerateCode(DataTableConfig config, DataTableErrors errors, out int generatedCount)
+    public static bool GenerateCode(DataTableConfig config, DataTableErrors errors, out int tableCount, out int genEnumCount, List<string> notices)
     {
-        generatedCount = 0;
+        tableCount = 0;
+        genEnumCount = 0;
         ValidateTableNames(config, errors);
+        TableSet allTables = LoadAllTables(config);
+        ValidateGenEnumNames(config, allTables, errors);
 
         List<DataTableDefinition> definitions = new List<DataTableDefinition>();
         try
@@ -88,8 +95,13 @@ public static class DataTableBuilder
 
                 ShowProgress("코드 생성", entry.Name, i, config.Tables.Count);
                 DataTableDefinition definition = DataTableDefinition.Load(entry, GetTableLabel(entry, i), errors);
-                if (definition != null)
+                if (definition == null)
+                    continue;
+
+                if (definition.HasFields(Target))
                     definitions.Add(definition);
+                else
+                    notices.Add(GetNoFieldsNotice(definition.Name));
             }
         }
         finally
@@ -103,29 +115,50 @@ public static class DataTableBuilder
         string folder = DataTablePaths.GetProjectFullPath(DataTablePaths.GeneratedCodeFolder);
         Directory.CreateDirectory(folder);
 
+        // GenEnum enum을 먼저 만든다. (테이블 class가 이 enum을 쓴다. 같이 컴파일된다)
+        // 정의한 테이블의 코드 생성 토글이 꺼져 있어도 만든다. 참조하는 테이블은 최신 항목 목록으로 번호를 매기므로
+        // enum 파일이 오래되면 런타임에 번호와 이름이 어긋난다. (내용이 같으면 쓰지 않으므로 다시 컴파일하지 않는다)
+        foreach (DataTableDefinition definition in allTables.Definitions)
+        {
+            foreach (DataTableField field in definition.GetGenEnumFields(Target))
+            {
+                WriteTextIfChanged(Path.Combine(folder, DataTableCodeGenerator.GetGenEnumFileName(field.Type.GenEnumName)),
+                    DataTableCodeGenerator.GenerateGenEnum(definition.Name, field));
+                genEnumCount++;
+            }
+        }
+
         foreach (DataTableDefinition definition in definitions)
         {
+            if (definition.IsGenEnumOnly(Target))
+            {
+                notices.Add(string.Format("[{0}] GenEnum 필드만 있어 enum 코드만 만들었습니다.", definition.Name));
+                continue;
+            }
+
             WriteTextIfChanged(Path.Combine(folder, DataTableCodeGenerator.GetTableFileName(definition.Name)),
                 DataTableCodeGenerator.GenerateTable(definition, Target));
             WriteTextIfChanged(Path.Combine(folder, DataTableCodeGenerator.GetManagerPartFileName(definition.Name)),
                 DataTableCodeGenerator.GenerateManagerPart(definition, Target));
+            tableCount++;
         }
 
-        WriteManager(config, folder);
+        WriteManager(config, folder, GetTablesWithoutClass(allTables));
 
         AssetDatabase.Refresh();
-        generatedCount = definitions.Count;
         return true;
     }
 
     /// <summary>
     /// 데이터 생성이 켜진 테이블의 Binary 파일을 만든다.
     /// 설정에 없는 테이블의 이전 Binary 파일은 지우지 않는다. (정리는 Cleanup)
+    /// 대상(Target)용 필드가 없거나 모두 GenEnum인 테이블은 데이터를 만들지 않고 notices에 안내 메시지를 넣는다.
     /// </summary>
-    public static bool GenerateData(DataTableConfig config, DataTableErrors errors, out int generatedCount)
+    public static bool GenerateData(DataTableConfig config, DataTableErrors errors, out int generatedCount, List<string> notices)
     {
         generatedCount = 0;
         ValidateTableNames(config, errors);
+        ValidateGenEnumNames(config, LoadAllTables(config), errors);
 
         List<KeyValuePair<string, byte[]>> outputs = new List<KeyValuePair<string, byte[]>>();
         try
@@ -138,6 +171,18 @@ public static class DataTableBuilder
 
                 ShowProgress("데이터 생성", entry.Name, i, config.Tables.Count);
                 DataTableDefinition definition = DataTableDefinition.Load(entry, GetTableLabel(entry, i), errors);
+                if (definition != null && !definition.HasFields(Target))
+                {
+                    notices.Add(GetNoFieldsNotice(definition.Name));
+                    continue;
+                }
+
+                if (definition != null && definition.IsGenEnumOnly(Target))
+                {
+                    notices.Add(string.Format("[{0}] GenEnum 필드만 있어 데이터를 만들지 않았습니다.", definition.Name));
+                    continue;
+                }
+
                 List<object[]> rows = definition?.ParseRows(errors);
                 if (rows != null)
                     outputs.Add(new KeyValuePair<string, byte[]>(entry.Name, DataTableBinaryWriter.Write(definition, Target, rows)));
@@ -287,17 +332,28 @@ public static class DataTableBuilder
     }
 
     /// <summary>
-    /// 설정에 없는 테이블의 생성 파일(코드, Binary)을 찾는다. 결과는 프로젝트 기준 경로(Assets/...).
+    /// 지울 생성 파일(코드, Binary)을 찾는다. 결과는 프로젝트 기준 경로(Assets/...).
+    /// - 설정에 없는 테이블, 대상(Target)용 필드가 없거나 모두 GenEnum인 테이블의 테이블 class, Manager 부분, Binary
+    /// - 어느 테이블에서도 정의하지 않는 GenEnum 파일 (Excel을 읽지 못한 테이블이 있으면 판단할 수 없으므로 GenEnum 파일은 지우지 않는다)
     /// 코드는 생성 표시가 있는 파일만 찾는다. (사람이 넣은 파일은 건드리지 않는다)
     /// </summary>
     public static List<string> FindStaleFiles(DataTableConfig config)
     {
+        TableSet allTables = LoadAllTables(config);
+        HashSet<string> noClassTables = GetTablesWithoutClass(allTables);
+
         List<string> result = new List<string>();
 
         HashSet<string> keepCode = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DataTableCodeGenerator.ManagerFileName };
         HashSet<string> keepBinary = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string genEnumName in GetGenEnumNames(allTables))
+            keepCode.Add(DataTableCodeGenerator.GetGenEnumFileName(genEnumName));
+
         foreach (DataTableConfig.TableEntry entry in config.Tables)
         {
+            if (noClassTables.Contains(entry.Name))
+                continue;
+
             keepCode.Add(DataTableCodeGenerator.GetTableFileName(entry.Name));
             keepCode.Add(DataTableCodeGenerator.GetManagerPartFileName(entry.Name));
             keepBinary.Add(entry.Name + DataTablePaths.BinaryExtension);
@@ -309,8 +365,13 @@ public static class DataTableBuilder
             foreach (string path in Directory.GetFiles(codeFolder, "*.cs"))
             {
                 string fileName = Path.GetFileName(path);
-                if (!keepCode.Contains(fileName) && IsGeneratedFile(path))
-                    result.Add(DataTablePaths.GeneratedCodeFolder + "/" + fileName);
+                if (keepCode.Contains(fileName) || !IsGeneratedFile(path))
+                    continue;
+
+                if (!allTables.AllLoaded && IsGenEnumFile(path))
+                    continue;
+
+                result.Add(DataTablePaths.GeneratedCodeFolder + "/" + fileName);
             }
         }
 
@@ -330,31 +391,39 @@ public static class DataTableBuilder
     }
 
     /// <summary>
-    /// 설정에 없는 테이블의 생성 파일(코드, Binary)을 지운다. 지운 파일 경로를 반환한다.
+    /// FindStaleFiles로 찾아 사용자가 확인한 파일(filesToDelete)을 지운다. 지운 파일 경로를 반환한다.
+    /// 확인 후 다시 계산하지 않고 받은 목록만 지운다. (확인하지 않은 파일이 지워지지 않도록)
     /// DataTableManager.cs가 있으면 지운 테이블을 빼고 다시 만든다. (Init에서 지운 테이블을 부르지 않도록)
     /// </summary>
-    public static List<string> Cleanup(DataTableConfig config)
+    public static List<string> Cleanup(DataTableConfig config, IReadOnlyList<string> filesToDelete)
     {
-        List<string> staleFiles = FindStaleFiles(config);
-        foreach (string assetPath in staleFiles)
-            AssetDatabase.DeleteAsset(assetPath);
+        List<string> deletedFiles = new List<string>();
+        foreach (string assetPath in filesToDelete)
+        {
+            if (AssetDatabase.DeleteAsset(assetPath))
+                deletedFiles.Add(assetPath);
+        }
 
         string codeFolder = DataTablePaths.GetProjectFullPath(DataTablePaths.GeneratedCodeFolder);
         if (IsGeneratedFile(Path.Combine(codeFolder, DataTableCodeGenerator.ManagerFileName)))
-            WriteManager(config, codeFolder);
+            WriteManager(config, codeFolder, GetTablesWithoutClass(LoadAllTables(config)));
 
         AssetDatabase.Refresh();
-        return staleFiles;
+        return deletedFiles;
     }
 
     /// <summary>
     /// DataTableManager.cs를 만든다. Init에는 설정에 있고 코드가 생성되어 있는 모든 테이블을 넣는다. (이번에 생성하지 않은 테이블 포함)
+    /// 테이블 class를 만들지 않는 테이블(noClassTables : 대상용 필드가 없거나 모두 GenEnum)은 이전 생성 파일이 남아 있어도 넣지 않는다.
     /// </summary>
-    private static void WriteManager(DataTableConfig config, string codeFolder)
+    private static void WriteManager(DataTableConfig config, string codeFolder, HashSet<string> noClassTables)
     {
         List<string> tableNames = new List<string>();
         foreach (DataTableConfig.TableEntry entry in config.Tables)
         {
+            if (noClassTables.Contains(entry.Name))
+                continue;
+
             if (IsGeneratedFile(Path.Combine(codeFolder, DataTableCodeGenerator.GetTableFileName(entry.Name)))
                 && IsGeneratedFile(Path.Combine(codeFolder, DataTableCodeGenerator.GetManagerPartFileName(entry.Name))))
                 tableNames.Add(entry.Name);
@@ -363,7 +432,195 @@ public static class DataTableBuilder
         WriteTextIfChanged(Path.Combine(codeFolder, DataTableCodeGenerator.ManagerFileName), DataTableCodeGenerator.GenerateManager(tableNames));
     }
 
+    /// <summary>
+    /// 설정의 모든 테이블을 읽은 결과. (오류는 무시. 읽지 못한 테이블은 빠진다)
+    /// </summary>
+    private sealed class TableSet
+    {
+        public readonly List<DataTableDefinition> Definitions = new List<DataTableDefinition>();
+
+        /// <summary>
+        /// 이름이 있는 모든 테이블을 읽었는지. false면 읽지 못한 테이블이 있어 GenEnum 정의를 다 알 수 없다.
+        /// </summary>
+        public bool AllLoaded = true;
+    }
+
+    /// <summary>
+    /// 설정의 모든 테이블을 읽는다. (코드 생성 토글과 관계없이. Excel 헤더와 GenEnum 항목)
+    /// 미사용 파일 판단, DataTableManager.Init 목록, GenEnum 이름 검증에 쓴다.
+    /// 읽으면서 GenEnum 정의(DataTableFieldType.GenEnumRegistry)를 채운다. 다른 테이블의 GenEnum을 일반 enum으로 쓰는 테이블은
+    /// 정의를 찾기 전에는 읽지 못하므로, 새 정의가 더 나오지 않을 때까지 읽지 못한 테이블을 다시 읽는다. (테이블 순서와 무관)
+    /// 정의가 하나라도 있으면 정의 목록이 완성된 뒤 모든 테이블을 한 번 더 읽어 결과를 만든다.
+    /// (정의보다 먼저 읽힌 테이블은 이미 컴파일된 같은 이름의 enum으로 읽혔을 수 있으므로)
+    /// 검증, 생성, 삭제는 모두 이 함수를 먼저 불러 GenEnumRegistry를 최신으로 만든 뒤 테이블을 읽는다.
+    /// </summary>
+    private static TableSet LoadAllTables(DataTableConfig config)
+    {
+        Dictionary<string, DataTableField> registry = new Dictionary<string, DataTableField>();
+        DataTableFieldType.GenEnumRegistry = registry;
+
+        DataTableDefinition[] loaded = new DataTableDefinition[config.Tables.Count];
+        bool foundNew = true;
+        while (foundNew)
+        {
+            foundNew = false;
+            for (int i = 0; i < config.Tables.Count; i++)
+            {
+                DataTableConfig.TableEntry entry = config.Tables[i];
+                if (loaded[i] != null || string.IsNullOrEmpty(entry.Name))
+                    continue;
+
+                DataTableDefinition definition = DataTableDefinition.Load(entry, GetTableLabel(entry, i), new DataTableErrors());
+                if (definition == null)
+                    continue;
+
+                loaded[i] = definition;
+                foreach (DataTableField field in definition.Fields)
+                {
+                    // 같은 이름을 여러 곳에서 정의한 경우는 ValidateGenEnumNames가 오류로 알린다. (먼저 읽은 정의를 쓴다)
+                    if (field.Type.IsGenEnumDefinition && !registry.ContainsKey(field.Type.GenEnumName))
+                    {
+                        registry.Add(field.Type.GenEnumName, field);
+                        foundNew = true;
+                    }
+                }
+            }
+        }
+
+        TableSet result = new TableSet();
+        for (int i = 0; i < config.Tables.Count; i++)
+        {
+            DataTableConfig.TableEntry entry = config.Tables[i];
+            if (string.IsNullOrEmpty(entry.Name))
+                continue;
+
+            DataTableDefinition definition = loaded[i];
+            if (registry.Count > 0)
+                definition = DataTableDefinition.Load(entry, GetTableLabel(entry, i), new DataTableErrors());
+
+            if (definition != null)
+                result.Definitions.Add(definition);
+            else
+                result.AllLoaded = false;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 테이블 class, Manager 부분, 데이터를 만들지 않는 테이블 이름. (대상용 필드가 없거나 모두 GenEnum)
+    /// 읽지 못한 테이블은 판단할 수 없으므로 넣지 않는다. (파일을 지우지 않도록)
+    /// </summary>
+    private static HashSet<string> GetTablesWithoutClass(TableSet tables)
+    {
+        HashSet<string> result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DataTableDefinition definition in tables.Definitions)
+        {
+            if (!definition.HasFields(Target) || definition.IsGenEnumOnly(Target))
+                result.Add(definition.Name);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 대상(Target)용 GenEnum 필드가 만드는 enum 이름.
+    /// </summary>
+    private static HashSet<string> GetGenEnumNames(TableSet tables)
+    {
+        HashSet<string> result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DataTableDefinition definition in tables.Definitions)
+        {
+            foreach (DataTableField field in definition.GetGenEnumFields(Target))
+                result.Add(field.Type.GenEnumName);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// GenEnum 이름을 검증한다. 한 곳에서만 정의(모든 테이블, 모든 필드, 대상과 무관), 테이블명/예약 이름/using 타입/기존 class와 겹치면 안 된다.
+    /// (이전에 생성한 GenEnum 파일의 enum은 기존 class에서 제외)
+    /// 다른 테이블의 GenEnum을 일반 enum으로 쓰는 필드가 대상(Target)용이면, 정의한 필드도 대상용이어야 한다. (아니면 enum 파일이 생성되지 않는다)
+    /// </summary>
+    private static void ValidateGenEnumNames(DataTableConfig config, TableSet tables, DataTableErrors errors)
+    {
+        HashSet<string> globalTypeNames = GetRuntimeGlobalTypeNames();
+        Dictionary<string, string> importedTypeNames = GetImportedTypeNames();
+        string generatedFolder = DataTablePaths.GetProjectFullPath(DataTablePaths.GeneratedCodeFolder);
+
+        HashSet<string> tableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DataTableConfig.TableEntry entry in config.Tables)
+        {
+            if (!string.IsNullOrEmpty(entry.Name))
+                tableNames.Add(entry.Name);
+        }
+
+        // 파일 이름(GenEnum 이름.cs)이 겹치지 않도록 대소문자를 무시한다.
+        Dictionary<string, string> owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DataTableDefinition definition in tables.Definitions)
+        {
+            foreach (DataTableField field in definition.Fields)
+            {
+                if (field.Type.IsGenEnumReference)
+                {
+                    if (field.IsIncluded(Target) && DataTableFieldType.GenEnumRegistry != null
+                        && DataTableFieldType.GenEnumRegistry.TryGetValue(field.Type.GenEnumName, out DataTableField genEnumDefinition)
+                        && !genEnumDefinition.IsIncluded(Target))
+                    {
+                        errors.Add(definition.Name, null, string.Format("{0} 필드가 쓰는 GenEnum({1})의 정의 필드가 {2}이 아니라 enum이 생성되지 않습니다. 정의 필드의 조건을 확인하세요.",
+                            field.Name, field.Type.GenEnumName, TargetName));
+                    }
+
+                    continue;
+                }
+
+                if (!field.Type.IsGenEnumDefinition)
+                    continue;
+
+                string name = field.Type.GenEnumName;
+                string owner = definition.Name + "." + field.Name;
+                if (owners.TryGetValue(name, out string firstOwner))
+                {
+                    errors.Add(definition.Name, null, string.Format("GenEnum 이름({0})이 {1}에서도 정의되어 있습니다. GenEnum은 한 곳에서만 정의하고, 다른 곳에서는 일반 enum 자료형({0})으로 쓰세요.", name, firstOwner));
+                    continue;
+                }
+
+                owners.Add(name, owner);
+
+                if (tableNames.Contains(name))
+                    errors.Add(definition.Name, null, string.Format("GenEnum 이름({0})이 테이블명과 겹칩니다. ({1})", name, owner));
+                else if (_reservedNames.Contains(name))
+                    errors.Add(definition.Name, null, string.Format("GenEnum 이름({0})은 DataTable 툴이 쓰는 이름이라 쓸 수 없습니다. ({1})", name, owner));
+                else if (importedTypeNames.TryGetValue(name, out string importedType))
+                    errors.Add(definition.Name, null, string.Format("GenEnum 이름({0})이 {1}와 겹칩니다. ({2})", name, importedType, owner));
+                else if (globalTypeNames.Contains(name) && !IsGenEnumFile(Path.Combine(generatedFolder, DataTableCodeGenerator.GetGenEnumFileName(name))))
+                    errors.Add(definition.Name, null, string.Format("GenEnum 이름({0})이 기존 class와 겹칩니다. ({1})", name, owner));
+            }
+        }
+    }
+
+    private static string GetNoFieldsNotice(string tableName)
+    {
+        return string.Format("[{0}] {1} 필드가 없어 건너뛰었습니다.", tableName, TargetName);
+    }
+
+    /// <summary>
+    /// 대상 이름. (메시지 표시용)
+    /// </summary>
+    public static string TargetName => Target == DataTableTarget.Server ? "서버용" : "클라이언트용";
+
     private static bool IsGeneratedFile(string path)
+    {
+        return FirstLineStartsWith(path, DataTableCodeGenerator.GeneratedMarker);
+    }
+
+    private static bool IsGenEnumFile(string path)
+    {
+        return FirstLineStartsWith(path, DataTableCodeGenerator.GenEnumMarker);
+    }
+
+    private static bool FirstLineStartsWith(string path, string marker)
     {
         if (!File.Exists(path))
             return false;
@@ -371,7 +628,7 @@ public static class DataTableBuilder
         using (StreamReader reader = new StreamReader(path))
         {
             string firstLine = reader.ReadLine();
-            return firstLine != null && firstLine.StartsWith(DataTableCodeGenerator.GeneratedMarker, StringComparison.Ordinal);
+            return firstLine != null && firstLine.StartsWith(marker, StringComparison.Ordinal);
         }
     }
 

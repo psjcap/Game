@@ -33,7 +33,21 @@
       - 생성 class에서는 IReadOnlyList로 노출. (예: int[][] → IReadOnlyList<IReadOnlyList<int>>)
         - 외부에서 값을 바꾸지 못하도록 하기 위함. 단, 배열로 캐스팅하면 바꿀 수 있으므로 완전히 막지는 못함.
     - 특수 자료형
-      - TODO : LocalizeString, Script, GenEnum 등의 특수 자료형이 추가될 예정.
+      - GenEnum<Enum이름> : 필드의 데이터 값으로 Enum이름의 enum을 생성. (Generated 폴더에 Enum이름.cs로 enum마다 따로 생성)
+        - 필드 데이터가 enum의 각 항목이 됨. 중복은 제거. 항목 이름은 C# 식별자여야 하고 enum 이름과 같을 수 없음. GenEnum 이름으로 None은 쓸 수 없음.
+        - 코드 생성 때 GenEnum enum은 코드 생성 토글과 관계없이 모두 최신 데이터로 다시 만듦. (다른 테이블이 참조하므로)
+        - None = 0을 자동으로 넣고, 나머지 항목은 데이터에 처음 나온 순서대로 1부터 번호. 빈 셀은 None. 데이터에 None이라고 쓰면 None(0).
+        - 테이블이 여러 Sheet로 구성되면 모든 Sheet의 데이터를 Sheet 순서, 행 순서대로 모음. 모든 Sheet에 같은 GenEnum<이름>으로 써야 함.
+        - 배열(GenEnum<이름>[])과 Key 필드로도 쓸 수 있음. 배열은 원소들이 항목이 됨.
+        - GenEnum은 한 테이블(한 필드)에서만 정의. 같은 GenEnum 이름을 여러 곳(테이블, 필드)에서 정의하면 에러.
+        - 다른 테이블(같은 테이블의 다른 필드 포함)에서는 생성된 enum을 GenEnum이 아니라 일반 enum 자료형(예: ItemType, ItemType[])으로 씀.
+          - enum이 아직 생성, 컴파일되지 않았어도 바로 쓸 수 있음. (한 번에 코드, 데이터 생성 가능)
+          - 항목은 GenEnum 정의 필드의 데이터에서만 만듦. 참조 필드에 쓴 값은 항목으로 추가되지 않으며, 정의 필드에 없는 이름이면 데이터 생성 때 에러.
+          - 정의한 테이블의 데이터가 바뀌어 항목이 바뀌면, 쓰는 테이블도 코드와 데이터를 다시 생성해야 로드됨.
+          - 쓰는 필드가 대상용(서버/클라이언트)인데 정의 필드가 대상용이 아니면 에러. (enum 파일이 생성되지 않으므로)
+        - 대상용 필드가 GenEnum 필드뿐인 테이블은 enum cs 파일만 생성. 테이블 class, DataTableManager 부분, 데이터는 생성하지 않음.
+        - 어느 테이블에서도 정의하지 않게 된 GenEnum 파일은 미사용 코드, 데이터 삭제 때 지움.
+      - TODO : LocalizeString, Script 등의 특수 자료형이 추가될 예정.
   - 세번째 줄 : 조건 필드.
     - 조건 필드에는 S, C, SC 세가지 중 하나 지정.
     - S: 서버용, C:클라이언트용, SC:서버,클라이언트 공용.
@@ -41,6 +55,8 @@
     - Key 필드가 S나 C일 수 있음. S나 C인 경우 그에 맞게 코드 및 데이터 생성.
       - Key 필드가 제외되는 쪽은 Key 필드가 없는 것으로 보고 List 형태로 생성.
       - 예) Key 필드가 S라면 서버는 Dictionary, 클라이언트는 List 형태가 됨.
+    - 생성 대상(서버/클라이언트)용 필드가 하나도 없는 테이블은 그 대상으로 코드, 데이터를 생성하지 않고 넘어감. (오류 아님, 결과 메시지로 안내)
+      - 이전에 생성한 코드, 데이터가 남아 있으면 미사용 코드, 데이터 삭제 때 지움.
   - 4번째 줄 이후 : 데이터 필드.
     - 필드에 따라 적절히 Parsing
     - 빈 셀은 해당 자료형의 기본값으로 저장.
@@ -65,7 +81,7 @@
     - 코드 생성, 데이터 생성 2가지 기능 필요. (현재는 클라이언트용만 생성. 서버용은 추후 구현)
     - 각 테이블에 코드, 데이터 생성여부를 Toggle 형태로 표시. (원하는 부분만 생성하기 위해)
     - 코드 생성, 데이터 생성은 파일을 지우지 않음.
-    - 미사용 코드, 데이터 삭제 버튼 : 설정에 없는 테이블(삭제하거나 이름을 바꾼 테이블)의 생성 코드와 Binary 파일을 확인 후 삭제. DataTableManager.cs도 다시 생성.
+    - 미사용 코드, 데이터 삭제 버튼 : 설정에 없는 테이블(삭제하거나 이름을 바꾼 테이블)과 대상용 필드가 없는 테이블의 생성 코드와 Binary 파일을 확인 후 삭제. (대상용 필드 여부는 Excel 헤더를 읽어 판단. Excel을 읽지 못한 테이블은 지우지 않음. 확인 창에 보여 준 파일만 지움) DataTableManager.cs도 다시 생성.
       - 테이블을 삭제하면 바로 지우지 않고 미사용 코드, 데이터 삭제 버튼으로 지움. (기존에 참조하는 코드가 바로 에러 나지 않도록)
 
 - DataTableManager class - DataTableConfig 에서 코드 자동 생성 시 같이 생성.
@@ -140,23 +156,29 @@
       - PrepareRun : 입력 중인 이름 반영(Blur), Config 저장, Sheet 캐시 비움
       - DataTableBuilder.GenerateCode
         - ValidateTableNames : 테이블명 검증
-        - 코드 토글이 켜진 테이블마다 DataTableDefinition.Load(entry, label, errors) : label은 오류 표시 이름 (이름이 비면 "#번호")
+        - LoadAllTables → ValidateGenEnumNames : 모든 테이블을 읽어 GenEnum 정의(DataTableFieldType.GenEnumRegistry)를 모으고 GenEnum 이름 검증 (한 곳에서만 정의, 이름 충돌, 참조 필드의 대상 조건)
+          - 다른 테이블의 GenEnum을 일반 enum으로 쓰는 테이블은 정의를 찾기 전에는 읽지 못하므로, 새 정의가 더 나오지 않을 때까지 읽지 못한 테이블을 다시 읽음 (테이블 순서와 무관)
+          - 정의가 하나라도 있으면 정의 목록이 완성된 뒤 모든 테이블을 한 번 더 읽어 결과를 만듦. (정의보다 먼저 읽힌 테이블이 이미 컴파일된 같은 이름의 enum으로 읽혔을 수 있으므로)
+        - 코드 토글이 켜진 테이블마다 DataTableDefinition.Load(entry, label, errors) : label은 오류 표시 이름 (이름이 비면 "#번호"). 대상용 필드가 없으면(HasFields) 건너뜀
           - 같은 Sheet를 두 번 지정했는지 검사 (usedSheets)
           - new XlsxReader → LoadWorkbook → LoadSharedStrings : Sheet 목록, 공유 문자열 읽기
           - XlsxReader.ReadSheet → ReadCellValue : 셀 → string[][]
-          - ParseHeader : 1~3행 해석과 검증. 자료형은 DataTableFieldType.TryParse(→ FindRuntimeEnums)
+          - ParseHeader : 1~3행 해석과 검증. 자료형은 DataTableFieldType.TryParse (기본형 → GenEnum<이름> → GenEnumRegistry(다른 테이블의 GenEnum 참조) → FindRuntimeEnums)
           - 여러 Sheet 구조 비교 (HasSameStructure)
+          - CollectGenEnumMembers : GenEnum 정의 필드의 데이터를 모아 항목 목록을 정함 (SetGenEnumMembers. 참조 필드는 정의의 목록을 같이 씀)
         - 오류가 있으면 중단 (파일을 쓰지 않음)
+        - 모든 테이블(토글과 무관)의 GenEnum 정의 필드마다 DataTableCodeGenerator.GenerateGenEnum → {GenEnum 이름}.cs
+        - GenEnum 필드만 있는 테이블(IsGenEnumOnly)은 여기서 끝 (안내 메시지)
         - 테이블마다 DataTableCodeGenerator.GenerateTable → {이름}.cs, GenerateManagerPart → DataTableManager.{이름}.cs (WriteTextIfChanged)
-        - WriteManager → GenerateManager → DataTableManager.cs (Init에 Load{이름}() 나열)
+        - WriteManager → GenerateManager → DataTableManager.cs (Init에 Load{이름}() 나열. 대상용 필드가 없거나 GenEnum만 있는 테이블은 이전 파일이 남아 있어도 제외 - GetTablesWithoutClass)
         - AssetDatabase.Refresh → 컴파일, 도메인 리로드
       - ShowResult : 결과 저장, 표시. (리로드 후 CreateGUI → RenderResult로 다시 표시)
     - 데이터 생성
       - [데이터 생성] 버튼 → delayCall → DataTableWindow.RunGenerateData → PrepareRun
       - DataTableBuilder.GenerateData
-        - ValidateTableNames
+        - ValidateTableNames, LoadAllTables → ValidateGenEnumNames
         - 데이터 토글이 켜진 테이블마다
-          - DataTableDefinition.Load (코드 생성과 같음)
+          - DataTableDefinition.Load (코드 생성과 같음, GenEnum 항목도 모음). 대상용 필드가 없거나(HasFields) GenEnum만 있으면(IsGenEnumOnly) 건너뜀
           - DataTableDefinition.ParseRows : 4행부터 해석. 빈 행 건너뛰기(IsEmptyRow), Key 빈 값 검사, DataTableValueParser.TryParse(→ TryParseArray → TryParseArrayElement → TryParseElement. string이 아닌 자료형은 공백만 있는 셀도 빈 셀), Key 중복 검사
           - DataTableBinaryWriter.Write : 대상 필드만. 헤더(Magic, FormatVersion, ComputeSchemaHash, 행 수) → WriteValue(배열은 재귀)
         - 오류가 있으면 중단 (파일을 쓰지 않음)
@@ -164,6 +186,19 @@
         - AssetDatabase.Refresh
       - ShowResult
       - 생성 class 코드를 쓰지 않으므로 컴파일과 무관하게 동작.
+    - 미사용 코드, 데이터 삭제
+      - [미사용 코드, 데이터 삭제] 버튼 → delayCall → DataTableWindow.RunCleanup → PrepareRun
+      - DataTableBuilder.FindStaleFiles : 지울 파일 목록
+        - LoadAllTables : 테이블마다 DataTableDefinition.Load로 Excel을 읽음 (Excel을 읽지 못한 테이블은 빠지고 AllLoaded = false)
+        - GetTablesWithoutClass : 대상용 필드가 없거나 GenEnum만 있는 테이블
+        - 설정에 없는 테이블과 위 테이블의 테이블 class, Manager 부분(생성 표시가 있는 파일만), .bytes
+        - 어느 테이블에서도 정의하지 않는 GenEnum 파일 (GetGenEnumNames에 없는 것. 읽지 못한 테이블이 있으면 GenEnum 파일은 지우지 않음)
+      - 확인 창 (지울 파일 목록 표시) → 취소하면 종료
+      - DataTableBuilder.Cleanup(config, 확인한 목록) : 받은 목록만 AssetDatabase.DeleteAsset (다시 계산하지 않음)
+        - DataTableManager.cs가 있으면 WriteManager로 다시 생성 (지운 테이블, 대상용 필드가 없는 테이블 제외)
+        - AssetDatabase.Refresh
+      - ShowResult : 실제로 지운 파일 목록 표시
+      - 참고 : 대상용 필드 판단 때 모든 테이블의 Excel 헤더를 다시 읽음. 진행 표시줄이 없어 테이블이 많으면 잠시 멈춘 것처럼 보일 수 있음. (코드 생성의 WriteManager 때도 같음)
     - 데이터 로드 (런타임)
       - GameMain.Awake → Init → InitManager → DataTableManager.Init (생성 코드)
       - 테이블마다 Load{이름} (생성 코드, DataTableManager.{이름}.cs)
@@ -219,9 +254,30 @@
     - 배열 원소 앞뒤 공백은 제거. 따옴표 없는 원소에 [ ] " 를 쓰면 에러. 빈 원소([1,,2])는 에러.
     - string 셀 전체가 "..."로 감싸져 있을 때만 따옴표를 제거함. 아니면 셀 문자열 그대로.
     - Enum은 Assembly-CSharp(typeof(DataTableReader).Assembly)에서 짧은 이름 또는 네임스페이스 포함 이름으로 찾음.
+  - GenEnum
+    - 자료형 표기 : GenEnum<이름>은 정의(IsGenEnumDefinition). 다른 테이블이 이름만 쓰면 참조(IsGenEnumReference). 둘 다 BaseType은 GenEnum.
+    - 정의 목록 : DataTableFieldType.GenEnumRegistry (GenEnum 이름 → 정의한 필드). LoadAllTables가 매 작업(검증, 코드 생성, 데이터 생성, 미사용 삭제) 시작 때 새로 만듦.
+      - 전체 테이블 구조를 먼저 읽어 정의를 모은 뒤 테이블별 처리를 함.
+      - 참조하는 테이블은 정의를 찾기 전에는 읽지 못하므로, 새 정의가 더 나오지 않을 때까지 읽지 못한 테이블을 다시 읽음. (테이블 순서와 무관. 반복은 최대 정의 수 + 1번)
+      - 정의가 하나라도 있으면 정의 목록이 완성된 뒤 모든 테이블을 한 번 더 읽어 결과를 만듦. (정의보다 먼저 읽힌 테이블이 이미 컴파일된 같은 이름의 enum으로 읽혔을 수 있으므로)
+    - 자료형 찾는 순서 : 기본형 → GenEnum<이름> → 같은 테이블(Sheet)의 GenEnum 정의 → GenEnumRegistry → Assembly-CSharp enum. (컴파일된 enum이 오래되었을 수 있어 설정의 정의를 먼저 씀)
+      - 같은 테이블 안의 참조 : ParseHeader가 같은 Sheet의 GenEnum 정의를 먼저 해석해 localGenEnums로 넘김. (GenEnumRegistry는 테이블을 다 읽은 뒤에 채워지므로, 이것이 없으면 자기 GenEnum을 참조하는 테이블은 읽히지 않음)
+      - 참조는 정의와 같은 항목 목록 객체를 공유함. SetGenEnumMembers는 목록 객체를 바꾸지 않고 내용을 채움. (정의 자료형은 만들 때 빈 목록을 가짐)
+    - 항목 수집 : DataTableDefinition.Load 마지막에 CollectGenEnumMembers가 정의 필드의 모든 Sheet 데이터를 읽어 SetGenEnumMembers. 참조 필드는 정의의 항목 목록을 같이 씀. (참조 필드의 값은 모으지 않음. 없는 이름은 ParseRows에서 "GenEnum<이름>에 없는 항목" 에러)
+      - 단일 값은 일반 enum처럼 셀 값 그대로(앞뒤 공백 제거). 배열 원소는 "..."로 감쌀 수 있음.
+      - 해석할 수 없는 배열 셀은 건너뜀. (데이터 해석 단계에서 오류로 나옴) 같은 잘못된 이름은 한 번만 알림.
+    - 값 : 번호(long). None은 0, 나머지는 항목 순서 + 1 (TryGetGenEnumValue). Binary에 long으로 저장하고 생성 코드는 (enum)reader.ReadInt64()로 읽음.
+      - 데이터 생성은 같은 데이터로 같은 항목 목록을 만들어 번호를 매기므로 enum 컴파일과 무관.
+    - 스키마 해시 : 정의와 참조 모두 자료형 뒤에 항목 목록({A,B,C})까지 넣음. (HashSignature) Sheet 구조 비교(Signature)에는 넣지 않음.
+    - 파일 : 첫 줄 "// <auto-generated> DataTable GenEnum". 코드 생성 때 테이블 코드보다 먼저 씀. (같이 컴파일됨)
+      - 코드 생성 토글과 관계없이 LoadAllTables로 읽은 모든 테이블의 GenEnum enum을 다시 씀. (참조하는 테이블은 최신 항목 목록으로 번호를 매기므로, 정의한 테이블의 토글이 꺼져 enum 파일이 오래되면 런타임에 번호와 이름이 어긋남. 내용이 같으면 쓰지 않아 다시 컴파일하지 않음)
+      - 미사용 삭제 : GetGenEnumNames에 없는 GenEnum 파일을 지움. 읽지 못한 테이블이 있으면(AllLoaded = false) GenEnum 파일은 지우지 않음.
+    - GenEnum만 있는 테이블(IsGenEnumOnly) : 참조 필드는 GenEnum만 있는 것으로 보지 않음. (참조만 있는 테이블은 class 생성)
   - 이름 검증
     - 테이블명 : C# 식별자, 중복 불가(대소문자 무시), DataTableManager/DataTableReader/Init/LoadBytes/BinaryFolder 불가, Assembly-CSharp 전역 타입과 겹치면 불가(이전에 생성한 테이블 class는 제외), System / System.Collections.Generic / System.IO / System.Text / System.Linq / UnityEngine 네임스페이스의 타입 이름과 겹치면 불가(전역 class가 using으로 가져온 타입을 가려 컴파일 에러가 나므로. 예: Exception, TextAsset, Array), DataTableManager 멤버 이름(테이블명, Load테이블명, _테이블명) 겹침 불가.
     - 필드명 : C# 식별자, 중복 불가, 테이블명과 같으면 불가, object 멤버 이름(GetType, ToString 등) 불가.
+    - GenEnum 이름 : C# 식별자, None 불가(자동 항목 이름과 같아 컴파일 에러), 모든 테이블·필드에서 한 곳에서만 정의(대상과 무관, 대소문자 무시), 테이블명/예약 이름/using 네임스페이스 타입/Assembly-CSharp 전역 타입과 겹치면 불가(이전에 생성한 GenEnum 파일의 enum은 제외).
+    - GenEnum 항목 이름 : C# 식별자, enum 이름과 같으면 불가(C# 컴파일 에러). None은 자동으로 들어가는 0번이라 항목으로 추가하지 않음. 같은 잘못된 이름은 한 번만 알림.
   - 생성 코드 세부
     - 파일 첫 줄이 "// <auto-generated> DataTable"인 파일만 생성 파일로 봄. (미사용 파일 삭제 대상 판정)
     - global::을 쓰지 않음. DataTableManager 안에서 Item은 식에서는 프로퍼티로 해석되므로 테이블 타입은 타입 자리(제네릭 인자, 선언)에만 씀. 그래서 로드는 DataTableReader.ReadDictionary<int, Item>(bytes, row => row.Id) 형태.
@@ -229,6 +285,7 @@
     - Read에서 필드 대입은 this.필드명 형태. (필드명이 reader여도 매개변수와 구분)
     - 로드 실패(파일 없음, 해시 불일치, Key 중복 등)는 Debug.LogError를 남기고 빈 컬렉션으로 둠.
     - 스키마 해시는 FNV-1a 32bit. 대상 필드마다 "*"(Key인 경우) + 필드명 + ":" + 자료형 + ";"을 이어 붙여 계산.
+      - GenEnum은 항목 목록까지 넣음. (GenEnum 항목 참고)
     - Binary 포맷 자체를 바꾸면 DataTableReader.FormatVersion을 올림. (현재 2)
   - Binary 로드 경로
     - ResourceManager.LoadAsset의 key는 Assets/Datas_Bundle 기준 상대 경로. (예: DataTable/Item.bytes)
