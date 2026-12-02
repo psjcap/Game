@@ -49,6 +49,16 @@ XML 문서 주석의 `<summary>`는 내용이 한 줄이어도 한 줄로 쓰지
 /// </summary>
 ```
 
+## 설계 문서 규칙
+
+기능별 설계 문서는 `Design/<기능>.md`에 둔다(예: `Design/DataTable.md`). 줄바꿈은 CR/LF로 쓴다. 문서는 다음 세 섹션으로 작성한다.
+
+- `### 설계` — 기능의 요구사항과 규칙. 제목에 기능 이름을 붙여도 된다(예: `### DataTable 설계`).
+- `### 구현` — 실제 코드의 파일 구성, 세부 규칙, 코드에만 있던 결정과 그 이유, 알려진 동작. 코드를 작성하거나 수정할 때 같은 작업 안에서 함께 갱신한다.
+- `### TODO` — 추후 작업할 내용.
+
+섹션 사이에는 빈 줄과 구분선(`---`)을 넣는다.
+
 ## State Timeline 에디터
 
 Unity Timeline과 비슷한 UI의 독립 편집 창(UI Toolkit). 메뉴 `Tools/State Editor/Timeline`. Save/Load는 아직 없고, 창이 메모리상의 `TimelineData`(`HideFlags.DontSave`)를 편집한다.

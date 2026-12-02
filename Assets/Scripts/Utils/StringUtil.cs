@@ -22,6 +22,24 @@ public static class StringUtil
     }
 
     /// <summary>
+    /// 모든 공백 문자(스페이스, 탭, 줄바꿈 등)를 제거한 문자열을 반환한다. null이면 빈 문자열("").
+    /// </summary>
+    public static string RemoveWhiteSpace(this string str)
+    {
+        if (str.IsNullOrEmpty())
+            return string.Empty;
+
+        StringBuilder builder = new StringBuilder(str.Length);
+        foreach (char c in str)
+        {
+            if (!char.IsWhiteSpace(c))
+                builder.Append(c);
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
     /// 공용 StringBuilder로 서식 문자열을 만들어 반환한다. (인자 1개)
     /// </summary>
     public static string AppendFormat(string format, object arg0)

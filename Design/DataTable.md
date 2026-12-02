@@ -1,0 +1,245 @@
+### 설계
+- 기본 전제
+  - 기본적으로 Excel을 이용하는 방식.
+  - Excel 파일은 .xlsx만 지원. 외부 라이브러리 없이 직접 읽음. (.xlsx는 XML 파일을 zip으로 묶은 형식이라 System.IO.Compression, System.Xml로 읽을 수 있음)
+  - Excel로부터 DataTable class 코드를 만드는 기능. (Editor 툴)
+  - Excel로부터 Data를 읽어 Binary 파일로 저장하는 기능. (Editor 툴)
+  - 생성된 DataTable class는 Binary 파일만 다룸. (앞에서 저장한 Binary 파일을 Load)
+
+- Excel 파일 구성
+  - 첫번째 줄 : 필드명. 
+    - 이름 앞에 #이 붙는다면 메모 필드로 코드 생성에서 제외.
+    - 이름 앞에 *이 붙는다면 Key 필드임. Key는 한개만 가능.
+      - Key 필드가 없다면 DataTable class 생성 시 List형태로 저장.
+      - Key 필드가 있다면 DataTable class 생성 시 Key필드의 값을 Key로 하는 Dictionary 형태로 저장.
+      - Key 필드는 정수형(byte, short, int, long), string, enum 만 가능.      
+  - 두번째 줄 : 자료형.
+    - 기본형 기본 구현. (byte, short, int, long, float, double, bool, string)
+    - bool 형은 true, false로 표시. 대소문자를 가리지 않음. (TRUE, True, true 모두 가능)
+    - Enum형 제공.
+      - Cell에는 Enum 값의 이름으로 표시.
+      - Enum 자료형은 기본 assembly(Assembly-CSharp) 안에서만 찾음. 해당 자료형이 없다면 코드 생성 검증 단계에서 에러 처리.
+      - 이름이 같은 Enum이 여러 개 있다면 에러 처리.
+      - Cell의 Enum 이름은 대소문자를 구분함.
+      - Binary에는 long으로 저장.
+      - 주의 : 스키마 해시에는 Enum 타입 이름만 들어가고 멤버 값은 들어가지 않음. Enum 멤버의 순서나 값을 바꾸면 데이터를 다시 생성해야 함. (다시 생성하지 않으면 로드 에러 없이 다른 값으로 읽힘)
+    - string 형의 경우 "" 안에 표시 가능.
+      - 저장 시 "" 제거 후 저장.
+      - "" 사이에 특수 문자는 모두 string으로 인식 (뒤에 배열 데이터 구분 , 같은 경우 사용하기 위해)
+      - "를 문자열에 넣고 싶다면 ""로 표시.
+    - 모든 자료형 들의 배열형도 지원.
+      - 1차원 배열 int[], 2차원 배열 int[][], 3차원 배열 int[][][] 와 같은 형태로 표시.
+      - 데이터는 [3,4,5] 처럼 ,로 구분. 2차원이라면 [[1,2,3],[4,5,6]] 과 같은 형태로 표시.      
+      - 생성 class에서는 IReadOnlyList로 노출. (예: int[][] → IReadOnlyList<IReadOnlyList<int>>)
+        - 외부에서 값을 바꾸지 못하도록 하기 위함. 단, 배열로 캐스팅하면 바꿀 수 있으므로 완전히 막지는 못함.
+    - 특수 자료형
+      - TODO : LocalizeString, Script, GenEnum 등의 특수 자료형이 추가될 예정.
+  - 세번째 줄 : 조건 필드.
+    - 조건 필드에는 S, C, SC 세가지 중 하나 지정.
+    - S: 서버용, C:클라이언트용, SC:서버,클라이언트 공용.
+    - 코드 및 데이터 생성 시 서버용인지 클라이언트용인지 지정. 해당하는 필드만 처리하면 됨.
+    - Key 필드가 S나 C일 수 있음. S나 C인 경우 그에 맞게 코드 및 데이터 생성.
+      - Key 필드가 제외되는 쪽은 Key 필드가 없는 것으로 보고 List 형태로 생성.
+      - 예) Key 필드가 S라면 서버는 Dictionary, 클라이언트는 List 형태가 됨.
+  - 4번째 줄 이후 : 데이터 필드.
+    - 필드에 따라 적절히 Parsing
+    - 빈 셀은 해당 자료형의 기본값으로 저장.
+      - string이 아닌 자료형(배열 포함)은 공백만 있는 셀도 빈 셀로 봄. (string은 공백도 값)
+      - 숫자는 0, bool은 false, enum은 0에 해당하는 값, string은 빈 문자열(""), 배열은 빈 배열. (null은 만들지 않음)
+    
+- DataTableConfig class (ScriptableObject)
+  - 테이블
+    - 테이블명 지정.
+    - 테이블명은 class 이름과 binary 파일 이름이 됨.
+      - 테이블명을 Item으로 지정했다면 Item의 Field를 멤버로 가지는 class Item만 생성. (List, Dictionary를 감싸는 별도 테이블 class는 만들지 않음)
+      - 멤버는 getter만 있는 형태로 생성. (외부에서 데이터를 바꾸지 못하도록)
+      - 생성 class는 IDataTableRow(SchemaHash, Read)를 명시적으로 구현함. 외부에서 보이는 멤버는 필드 getter뿐.
+      - 생성 코드에는 global::을 쓰지 않음.
+      - 테이블명이 기존 class 이름과 겹친다면 검증 단계에서 에러 처리.
+    - 테이블은 Excel 파일명, Sheet 이름을 쌍으로 List를 가짐.
+    - 테이블이 여러개의 Excel파일과 Sheet명을 가진다면 모든 Sheet가 구조가 같아야 됨.
+    - 여러 Sheet를 하나의 데이터로 사용하기 위한 용도임.
+  - DataTableConfig를 편집하는 별도 EditorWindow 필요.
+    - 위 테이블 내용 편집 및 구조 검증. (Sheet가 파싱 가능한 구조인지. 여러 Sheet를 하나로 묶을 경우 구조가 같은지, Key가 중복되는지)
+    - Excel파일 지정 후 Sheet 목록은 자동으로 표시 (Sheet 이름이 #으로 시작한다면 목록에서 제외)
+    - 코드 생성, 데이터 생성 2가지 기능 필요. (현재는 클라이언트용만 생성. 서버용은 추후 구현)
+    - 각 테이블에 코드, 데이터 생성여부를 Toggle 형태로 표시. (원하는 부분만 생성하기 위해)
+    - 코드 생성, 데이터 생성은 파일을 지우지 않음.
+    - 미사용 코드, 데이터 삭제 버튼 : 설정에 없는 테이블(삭제하거나 이름을 바꾼 테이블)의 생성 코드와 Binary 파일을 확인 후 삭제. DataTableManager.cs도 다시 생성.
+      - 테이블을 삭제하면 바로 지우지 않고 미사용 코드, 데이터 삭제 버튼으로 지움. (기존에 참조하는 코드가 바로 에러 나지 않도록)
+
+- DataTableManager class - DataTableConfig 에서 코드 자동 생성 시 같이 생성.
+  - 인게임에서 사용. static class로 제작. (Editor 모드에서도 사용.)
+  - 초기화 시 각 DataTable의 Binary데이터를 Loading. 초기화를 다시 호출 시 새로 Loading이 되어야 됨. (패치 후 다시 로딩 가능하도록)
+  - Binary 데이터는 ResourceManager.LoadAsset<TextAsset>으로 읽음. (ResourceManager는 추후 수정)
+  - 모든 데이터를 DataTableManager가 가지고 있음.
+  - 각 테이블은 테이블명과 같은 이름의 멤버로 접근. (예: DataTableManager.Item)
+    - Key 필드가 없다면 IReadOnlyList<Item>, Key 필드가 있다면 IReadOnlyDictionary<Key 자료형, Item>을 바로 리턴.
+
+- Binary 파일 구성
+  - 구성 : [Magic(uint, "DTBL")] [FormatVersion(int)] [SchemaHash(uint)] [행 수(int)] [행 데이터...]
+    - string : 길이 + 문자열(UTF-8)
+    - 배열 : 길이(int) + 원소들
+  - 파일 헤더에 스키마 해시를 저장.
+    - 스키마 해시는 생성 대상(서버/클라이언트)에 포함되는 필드의 필드명, 자료형, 순서로 계산.
+  - 생성 코드에도 같은 스키마 해시를 상수로 넣음.
+  - Load 시 헤더의 해시와 생성 코드의 해시를 비교해서 다르면 에러 처리. (코드와 데이터를 따로 생성해서 서로 어긋나는 경우를 막기 위해)
+
+- 경로
+  - Excel 파일 : ExcelDataTable 폴더 밑에 저장. DataTableConfig에는 ExcelDataTable 폴더 기준 상대 경로로 Excel 파일명을 저장.
+  - 코드 위치 : Assets/Scripts/DataTable 밑에 생성.
+    - Editor용 코드는 Editor 폴더에 생성.
+    - DataTableManager는 Assets/Scripts/DataTable/Generated 에 생성.
+    - DataTable 관련 생성된 코드는 Assets/Scripts/DataTable/Generated 에 생성. 이 class들은 Binary 파일만 다룸.
+      - 사람이 작성하는 코드와 섞지 않음. (삭제된 테이블의 이전 생성 파일을 정리하기 위해)
+      - 테이블 class는 UnityEngine에 의존하지 않도록 작성. (추후 서버와 같은 코드 생성기와 같은 Binary 포맷을 공유하기 위해)
+      - 생성 파일 구성. (테이블명이 Item인 경우)
+        - Item.cs : 테이블 class. UnityEngine에 의존하지 않음.
+        - DataTableManager.Item.cs : DataTableManager의 Item 부분(partial). 컬렉션 멤버와 로드 함수. (테이블 class가 UnityEngine에 의존하지 않도록 분리)
+        - DataTableManager.cs : Init과 Binary 로드 공통 부분.
+    - Binary 파일을 읽는 DataTableReader는 Assets/Scripts/DataTable 에 둠. (사람이 작성하는 런타임 코드. UnityEngine에 의존하지 않음)
+    - DataTableConfig도 Editor 폴더에 생성.
+    - Excel을 읽어서 코드 생성 하고 Binary로 저장하는 코드는 Editor 폴더에 생성.    
+  - DataTableConfig asset 파일 위치
+    - Assets/Datas/DataTableConfig 폴더에 생성.
+  - DataTable Binary 데이터 : Assets/Datas_Bundle/DataTable 폴더에 생성.
+    - 확장자는 .bytes로 저장. (Unity에서 TextAsset으로 임포트되어야 로드 가능)
+  - 경로는 코드에 상수로 넣어서 사용. (별도 설정 파일 만들지 말것.)
+  
+---
+
+### 구현
+  - 파일 구성
+    - 런타임 (Assets/Scripts/DataTable, UnityEngine 의존 없음)
+      - DataTableReader.cs : Binary 읽기. 헤더 검증(Magic, FormatVersion, SchemaHash), 값 읽기, ReadList<T> / ReadDictionary<TKey, T>.
+      - IDataTableRow.cs : 생성 class가 구현하는 인터페이스. (SchemaHash, Read)
+    - 에디터 (Assets/Scripts/DataTable/Editor)
+      - DataTableWindow.cs : 메뉴 Tools/DataTable. (UI Toolkit) 테이블/Sheet 편집, 검증, 코드 생성, 데이터 생성, 미사용 코드/데이터 삭제 버튼.
+      - DataTableConfig.cs : 설정 ScriptableObject. (TableEntry : 이름, 코드/데이터 토글, SheetEntry 목록)
+      - DataTableBuilder.cs : 검증, 코드 생성, 데이터 생성, 미사용 파일 삭제(Cleanup) 흐름. 테이블명 검증.
+      - DataTableDefinition.cs : Sheet 읽기, 헤더 해석/검증, Sheet 구조 비교, 데이터 행 읽기, Key 검사, 스키마 해시.
+      - DataTableFieldType.cs : 2행 자료형 해석, Enum 찾기, 생성 코드의 C# 자료형/읽기 식 생성.
+      - DataTableValueParser.cs : 셀 문자열 → 값. (따옴표 문자열, 배열, bool, enum, 빈 셀)
+      - DataTableBinaryWriter.cs : Binary 쓰기.
+      - DataTableCodeGenerator.cs : 생성 코드 문자열 작성.
+      - XlsxReader.cs : .xlsx 읽기. (zip + XML)
+      - DataTablePaths.cs : 경로 상수.
+    - 샘플
+      - ExcelDataTable/Sample.xlsx : 샘플 Excel. (Sheet : SampleItem, #Memo)
+      - Assets/Scripts/DataTable/Sample/SampleItemType.cs : 샘플의 Type 필드용 enum.
+      - 현재 Config에는 Sample, Sample2 테이블이 있음. GameMain.TestDataTableSample()에서 Sample 로딩 테스트.
+    - GameMain.InitManager()에서 ResourceManager.Init() 다음에 DataTableManager.Init() 호출.
+  - 흐름
+    - 검증 / 코드 생성 / 데이터 생성 모두 테이블명 검증 → Excel 읽기 → 헤더 검증(→ 데이터 검증) 순서. 오류가 하나라도 있으면 파일을 하나도 쓰지 않음.
+    - 코드 생성 후 컴파일이 끝나야 생성 class를 쓸 수 있음. 데이터 생성은 생성 class를 쓰지 않으므로 컴파일과 무관.
+    - 파일은 내용이 바뀐 경우에만 씀. (같은 내용이면 다시 컴파일하지 않도록)
+    - DataTableManager.cs의 Init에는 Config에 있고 코드가 생성되어 있는 모든 테이블을 넣음. (이번에 코드 생성 토글이 꺼진 테이블 포함)
+  - 호출 순서 (줄 번호는 바뀌므로 함수 이름으로 적음)
+    - 코드 생성
+      - [코드 생성] 버튼 → EditorApplication.delayCall → DataTableWindow.RunGenerateCode
+      - PrepareRun : 입력 중인 이름 반영(Blur), Config 저장, Sheet 캐시 비움
+      - DataTableBuilder.GenerateCode
+        - ValidateTableNames : 테이블명 검증
+        - 코드 토글이 켜진 테이블마다 DataTableDefinition.Load(entry, label, errors) : label은 오류 표시 이름 (이름이 비면 "#번호")
+          - 같은 Sheet를 두 번 지정했는지 검사 (usedSheets)
+          - new XlsxReader → LoadWorkbook → LoadSharedStrings : Sheet 목록, 공유 문자열 읽기
+          - XlsxReader.ReadSheet → ReadCellValue : 셀 → string[][]
+          - ParseHeader : 1~3행 해석과 검증. 자료형은 DataTableFieldType.TryParse(→ FindRuntimeEnums)
+          - 여러 Sheet 구조 비교 (HasSameStructure)
+        - 오류가 있으면 중단 (파일을 쓰지 않음)
+        - 테이블마다 DataTableCodeGenerator.GenerateTable → {이름}.cs, GenerateManagerPart → DataTableManager.{이름}.cs (WriteTextIfChanged)
+        - WriteManager → GenerateManager → DataTableManager.cs (Init에 Load{이름}() 나열)
+        - AssetDatabase.Refresh → 컴파일, 도메인 리로드
+      - ShowResult : 결과 저장, 표시. (리로드 후 CreateGUI → RenderResult로 다시 표시)
+    - 데이터 생성
+      - [데이터 생성] 버튼 → delayCall → DataTableWindow.RunGenerateData → PrepareRun
+      - DataTableBuilder.GenerateData
+        - ValidateTableNames
+        - 데이터 토글이 켜진 테이블마다
+          - DataTableDefinition.Load (코드 생성과 같음)
+          - DataTableDefinition.ParseRows : 4행부터 해석. 빈 행 건너뛰기(IsEmptyRow), Key 빈 값 검사, DataTableValueParser.TryParse(→ TryParseArray → TryParseArrayElement → TryParseElement. string이 아닌 자료형은 공백만 있는 셀도 빈 셀), Key 중복 검사
+          - DataTableBinaryWriter.Write : 대상 필드만. 헤더(Magic, FormatVersion, ComputeSchemaHash, 행 수) → WriteValue(배열은 재귀)
+        - 오류가 있으면 중단 (파일을 쓰지 않음)
+        - WriteBytesIfChanged → Assets/Datas_Bundle/DataTable/{이름}.bytes
+        - AssetDatabase.Refresh
+      - ShowResult
+      - 생성 class 코드를 쓰지 않으므로 컴파일과 무관하게 동작.
+    - 데이터 로드 (런타임)
+      - GameMain.Awake → Init → InitManager → DataTableManager.Init (생성 코드)
+      - 테이블마다 Load{이름} (생성 코드, DataTableManager.{이름}.cs)
+        - LoadBytes → ResourceManager.LoadAsset<TextAsset>("DataTable/{이름}.bytes")
+        - DataTableReader.ReadDictionary<Key, 행 class>(bytes, row => row.Key) 또는 ReadList<행 class>(bytes)
+          - ReadHeader(new T().SchemaHash) : Magic, 포맷 버전, 스키마 해시 검사 → 행 수
+          - 행 수만큼 ReadRow<T> → new T() → IDataTableRow.Read(reader) (생성 코드, 필드 순서대로 읽기)
+          - Dictionary.Add (Key 중복이면 예외) → EnsureEnd (남은 데이터가 있으면 예외)
+        - 예외가 나면 Debug.LogError를 남기고 빈 컬렉션 사용
+        - 결과는 DataTableManager.{이름} (IReadOnlyList / IReadOnlyDictionary)으로 접근
+    - 세 흐름이 맞물리는 지점
+      - 코드 생성과 데이터 생성은 같은 DataTableDefinition.Load 결과를 씀.
+      - 같은 ComputeSchemaHash 값이 생성 코드(IDataTableRow.SchemaHash)와 Binary 헤더에 들어가고, 로드 시 ReadHeader가 비교함. (한쪽만 다시 생성하면 여기서 실패)
+      - 생성 코드의 Read 순서(GetReadExpression)와 Binary 쓰기 순서(WriteValue)는 둘 다 대상 필드의 Excel 열 순서를 따름.
+  - 에디터 창 (DataTableWindow, UI Toolkit)
+    - IMGUI에서는 텍스트 필드 편집 상태가 컨트롤 ID(그린 순서)로 공유되어, 목록 구조가 바뀌면 입력 중이던 텍스트가 다른 테이블 이름 칸에 들어가는 문제가 있었음. 그래서 UI Toolkit으로 바꿈.
+    - 목록 구조가 바뀌면(테이블/Sheet 추가·삭제, Excel 변경, 전체 토글, Undo/Redo) 테이블 목록 View를 다시 만듦. (RebuildTables)
+    - 펼치기/접기는 Foldout 토글 스타일(Foldout.toggleUssClassName)의 Toggle로 표시하고, Sheet 영역만 보이고 숨김. (View를 다시 만들지 않음)
+    - 창이 포커스를 받으면 Excel 파일 목록을 다시 읽고, 목록이 바뀐 경우에만 View를 다시 만듦. (클릭 중인 컨트롤이 사라지지 않도록)
+    - 테이블 이름은 isDelayed TextField. 입력이 끝났을 때(Enter, 포커스 해제) 한 번만 반영해서 Undo가 글자 단위로 쌓이지 않음.
+      - 검증/생성/삭제 실행 전에 포커스를 해제(Blur)해서 입력 중인 이름을 반영함.
+    - Excel/Sheet 선택은 DropdownField. 현재 값이 목록에 없으면 "(없음) 값"을 첫 항목으로 표시. 경로의 '/'는 메뉴에서 하위 메뉴로 보이지 않게 다른 문자로 바꿔 표시.
+    - 컴파일 중 표시, 버튼 활성화, Excel 폴더 경고는 0.5초마다 갱신.
+    - 오류 메시지의 테이블 표시는 테이블명, 이름이 비어 있으면 "#번호"(1부터).
+    - 무거운 작업(검증, 생성, 삭제)은 UI 이벤트 밖(EditorApplication.delayCall)에서 실행. (AssetDatabase.Refresh 때문)
+    - 메시지 영역은 실행 버튼 아래에 있음. 모든 메시지(컴파일 중, Excel 폴더 경고, 실행 결과 요약, 상세 메시지)를 같은 방식(HelpBox, 한 줄에 하나)으로 한 스크롤 영역(최대 약 4줄)에 표시. 보여 줄 메시지가 있을 때만 보임.
+      - 메시지 영역 높이가 바뀌면 그만큼 창 높이를 늘리거나 줄임. (다른 컴포넌트가 위로 밀려 올라가지 않도록) 반영한 높이는 직렬화해서 도메인 리로드 때 창이 또 커지지 않게 함. 다른 창에 붙어(docked) 있으면 창 크기를 바꿀 수 없어 기존처럼 테이블 목록이 줄어듦. 실패 메시지는 콘솔에도 출력. (버튼 아래에 두어 메시지 줄 수와 관계없이 버튼 위치가 바뀌지 않음)
+        - 늘어난 공간은 테이블 목록이 받음. 메시지 영역은 flexShrink 0이라 창 크기 변경 → 메시지 영역 크기 변경이 반복되지 않음.
+        - 메시지 영역을 숨기면 그 자리에서 높이 0으로 반영. (레이아웃 이벤트가 오지 않아도 창이 줄어듦)
+        - 레이아웃에는 높이를 직접 정하는 빈 공간(_messageSpacer)만 넣고, 메시지 영역은 그 위에 겹쳐(absolute) 표시함. 메시지 높이가 바뀌면 다음 업데이트에서 빈 공간 높이와 창 높이를 함께 바꿈. 그 사이 한 프레임은 메시지 아래쪽이 창 밖으로 잘리거나(커질 때) 빈 공간이 남음(작아질 때). 메시지를 숨기지 않으므로 깜빡이지 않음. (창이 늘어나기 전 한 프레임 동안 다른 컴포넌트가 위로 올라갔다 내려오는 것을 막기 위해. Repaint로는 해결되지 않음)
+        - 창 크기 변경은 EditorApplication.delayCall로 미뤄서 함. (UI 레이아웃 계산 중(GeometryChangedEvent)에 position을 바꾸면 Unity가 창을 화면 왼쪽 위(0, 26)로 옮겨 버림. 진단 로그로 확인) 미루는 동안 생긴 높이 변화는 합쳐서 한 번에 반영. 반영한 높이(직렬화)는 실제로 창 크기를 바꿀 때만 갱신함. (예약 후 도메인 리로드로 delayCall이 사라져도 리로드 후 차이를 다시 계산해 맞춤)
+        - 알려진 동작 : 창 너비를 줄여 메시지가 줄바꿈되면 드래그 중에도 창 높이가 바뀜. 창은 아래로 늘어나므로 화면 아래쪽에 있으면 메시지가 화면 밖으로 나갈 수 있음. 최소 크기(minSize)나 화면 높이에 걸리면 늘린 만큼 정확히 줄지 않을 수 있음.
+    - 툴바에 현재 Config asset을 비활성 ObjectField로 표시.
+    - 펼침 상태는 테이블 인덱스로 저장. 테이블을 삭제하면 지운 인덱스는 빼고 뒤쪽 인덱스를 하나씩 당겨서 다른 테이블의 펼침 상태가 유지됨.
+    - 펼친 테이블과 마지막 실행 결과는 창의 직렬화 필드에 저장. 코드 생성 후 도메인 리로드로 창이 다시 만들어져도 유지됨. (창을 닫으면 초기화)
+    - + 테이블 버튼은 "테이블" 라벨 옆(스크롤 영역 밖 헤더)에 있어 항상 보임. 누르면 테이블 목록을 마지막 테이블까지 스크롤. (레이아웃 계산 후 GeometryChangedEvent에서 ScrollTo)
+    - 창 높이가 모자라면 테이블 목록(ScrollView)만 줄어듦. 나머지 최상위 요소(툴바, 경고, 테이블 헤더, 결과 메시지, 컴파일 표시, 실행 버튼)는 flexShrink 0으로 줄어들지 않음. (메시지가 여러 줄일 때 버튼이 찌그러지지 않도록)
+    - 실행 버튼은 창 아래에 색을 달리해서 배치. (1줄 : Excel 목록 새로고침, 검증 / 2줄 : 코드 생성, 데이터 생성 / 3줄 : 미사용 코드, 데이터 삭제) 컴파일 중에는 검증/생성/삭제 버튼 비활성.
+  - Excel이 열려 있을 때
+    - XlsxReader는 FileShare.ReadWrite | FileShare.Delete로 열어서, Excel이 열어 둔(쓰기 잠금) 파일도 읽을 수 있음. (File.OpenRead처럼 읽기 공유만 허용하면 "다른 프로세스가 사용 중" 에러)
+    - Excel이 만드는 임시 잠금 파일(~$파일명)은 Excel 목록에서 제외.
+    - 디스크에 저장된 내용만 읽음. Excel에서 저장하지 않은 수정은 반영되지 않으므로 생성 전에 저장해야 함.
+    - Excel이 저장하는 순간과 겹치면 "Excel 파일을 읽지 못했습니다" 에러가 날 수 있음. 다시 실행하면 됨. (오류가 있으면 파일을 쓰지 않으므로 잘못된 데이터는 만들어지지 않음)
+    - 창의 Sheet 목록은 View를 다시 만들 때 파일 수정 시각이 바뀌었으면 다시 읽음. 창이 포커스를 받을 때는 Excel 파일 목록이 바뀐 경우에만 View를 다시 만들므로, 같은 파일의 Sheet만 바뀌었다면 Excel 목록 새로고침을 눌러야 반영됨.
+  - Excel 해석 세부 규칙
+    - 열은 1행 필드명이 처음 비는 곳에서 끝남.
+    - 데이터 행 중 메모 필드를 제외한 필드 열이 모두 비어 있는 행은 건너뜀. (메모 열에만 글이 있는 행도 건너뜀)
+    - 조건 칸은 대소문자를 가리지 않음. 메모 필드(#)는 자료형, 조건 칸을 검사하지 않음.
+    - 한 테이블에 같은 Sheet(Excel 파일, Sheet 이름)를 두 번 지정하면 에러. (데이터를 두 번 읽어 모든 Key가 중복으로 나오는 것을 막기 위해)
+    - Key 셀이 비어 있으면 에러. Key 중복은 여러 Sheet를 합친 전체에서 검사. (Key가 생성 대상에서 제외되어도 검사)
+    - 서버용(S) 필드도 값 해석은 검사함. (생성 대상이 아니어도 오류는 오류)
+    - 정수 칸에 3.0, 1E+3 처럼 정수 값인 소수 표기가 와도 허용. 숫자 해석은 InvariantCulture.
+    - 배열 원소 앞뒤 공백은 제거. 따옴표 없는 원소에 [ ] " 를 쓰면 에러. 빈 원소([1,,2])는 에러.
+    - string 셀 전체가 "..."로 감싸져 있을 때만 따옴표를 제거함. 아니면 셀 문자열 그대로.
+    - Enum은 Assembly-CSharp(typeof(DataTableReader).Assembly)에서 짧은 이름 또는 네임스페이스 포함 이름으로 찾음.
+  - 이름 검증
+    - 테이블명 : C# 식별자, 중복 불가(대소문자 무시), DataTableManager/DataTableReader/Init/LoadBytes/BinaryFolder 불가, Assembly-CSharp 전역 타입과 겹치면 불가(이전에 생성한 테이블 class는 제외), System / System.Collections.Generic / System.IO / System.Text / System.Linq / UnityEngine 네임스페이스의 타입 이름과 겹치면 불가(전역 class가 using으로 가져온 타입을 가려 컴파일 에러가 나므로. 예: Exception, TextAsset, Array), DataTableManager 멤버 이름(테이블명, Load테이블명, _테이블명) 겹침 불가.
+    - 필드명 : C# 식별자, 중복 불가, 테이블명과 같으면 불가, object 멤버 이름(GetType, ToString 등) 불가.
+  - 생성 코드 세부
+    - 파일 첫 줄이 "// <auto-generated> DataTable"인 파일만 생성 파일로 봄. (미사용 파일 삭제 대상 판정)
+    - global::을 쓰지 않음. DataTableManager 안에서 Item은 식에서는 프로퍼티로 해석되므로 테이블 타입은 타입 자리(제네릭 인자, 선언)에만 씀. 그래서 로드는 DataTableReader.ReadDictionary<int, Item>(bytes, row => row.Id) 형태.
+    - 생성 class는 IDataTableRow를 명시적으로 구현. 행 생성에 new() 제약을 쓰므로 public 기본 생성자가 있음.
+    - Read에서 필드 대입은 this.필드명 형태. (필드명이 reader여도 매개변수와 구분)
+    - 로드 실패(파일 없음, 해시 불일치, Key 중복 등)는 Debug.LogError를 남기고 빈 컬렉션으로 둠.
+    - 스키마 해시는 FNV-1a 32bit. 대상 필드마다 "*"(Key인 경우) + 필드명 + ":" + 자료형 + ";"을 이어 붙여 계산.
+    - Binary 포맷 자체를 바꾸면 DataTableReader.FormatVersion을 올림. (현재 2)
+  - Binary 로드 경로
+    - ResourceManager.LoadAsset의 key는 Assets/Datas_Bundle 기준 상대 경로. (예: DataTable/Item.bytes)
+    - 추후 빌드에서는 같은 key를 Addressables Key로 사용할 예정. (에디터는 경로로 로드)
+
+---
+
+### TODO
+  - 특수한 목적으로 전용 파싱이 필요한 테이블
+  - 특수한 목적의 필드들
+  - 암호화
+  - 서버용 코드 및 데이터 생성. (서버 코드도 C#)
+    - Server 관련 코드는 ExcelDataTable/Server 밑에 생성.
+    - Server 관련 데이터는 ExcelDataTable/Server/Data 밑에 생성.

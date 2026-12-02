@@ -1,4 +1,6 @@
+#if UNITY_EDITOR
 using UnityEditor;
+#endif
 using UnityEngine;
 
 public static class ResourceManager
@@ -12,7 +14,11 @@ public static class ResourceManager
         if (key.IsNullOrEmpty())
             return null;
         
-        string editorPath = StringUtil.AppendFormat("Datas_Bundle/{0}", key);
+#if UNITY_EDITOR
+        string editorPath = StringUtil.AppendFormat("Assets/Datas_Bundle/{0}", key);
         return AssetDatabase.LoadAssetAtPath<T>(editorPath);
+#else
+        return null;
+#endif
     }
 }

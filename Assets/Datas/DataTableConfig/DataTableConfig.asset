@@ -1,0 +1,21 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8a6a9f6cbd2c60740b664f70f12e5992, type: 3}
+  m_Name: DataTableConfig
+  m_EditorClassIdentifier: Assembly-CSharp-Editor::DataTableConfig
+  _tables:
+  - _name: Sample
+    _generateCode: 1
+    _generateData: 1
+    _sheets:
+    - _excelFile: Sample.xlsx
+      _sheetName: SampleItem
