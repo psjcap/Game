@@ -19,3 +19,9 @@ MonoBehaviour:
     _sheets:
     - _excelFile: Sample.xlsx
       _sheetName: SampleItem
+  - _name: ActorStat
+    _generateCode: 1
+    _generateData: 1
+    _sheets:
+    - _excelFile: ActorStat.xlsx
+      _sheetName: ActorStat

@@ -20,6 +20,7 @@ public static partial class DataTableManager
     public static void Init()
     {
         LoadSample();
+        LoadActorStat();
     }
 
     /// <summary>
